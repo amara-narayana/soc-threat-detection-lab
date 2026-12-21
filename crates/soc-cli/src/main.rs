@@ -76,6 +76,36 @@ enum AlertsCmd {
         config: Option<PathBuf>,
         id: String,
     },
+    /// Acknowledge an alert (open -> acknowledged).
+    Ack {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        id: String,
+        #[arg(long, help = "Acting user (default: $USER)")]
+        by: Option<String>,
+        #[arg(long, help = "Investigation note recorded in alert history")]
+        note: Option<String>,
+    },
+    /// Resolve an alert (open/acknowledged -> resolved).
+    Resolve {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        id: String,
+        #[arg(long, help = "Acting user (default: $USER)")]
+        by: Option<String>,
+        #[arg(long, help = "Resolution note recorded in alert history")]
+        note: Option<String>,
+    },
+    /// Reopen a resolved alert (resolved -> open).
+    Reopen {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        id: String,
+        #[arg(long, help = "Acting user (default: $USER)")]
+        by: Option<String>,
+        #[arg(long, help = "Note recorded in alert history")]
+        note: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -368,7 +398,28 @@ fn rules_validate(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
-fn read_alerts(config: Option<PathBuf>) -> Result<Vec<Alert>, Box<dyn std::error::Error>> {
+/// Alerts file is append-only: lifecycle transitions append a new version
+/// of the alert (same alert_id). The effective alert is the LAST version
+/// for each id; order follows first appearance.
+fn dedup_latest(alerts: Vec<Alert>) -> Vec<Alert> {
+    use std::collections::HashMap;
+    let mut order: Vec<String> = Vec::new();
+    let mut latest: HashMap<String, Alert> = HashMap::new();
+    for a in alerts {
+        if !latest.contains_key(&a.alert_id) {
+            order.push(a.alert_id.clone());
+        }
+        latest.insert(a.alert_id.clone(), a);
+    }
+    order
+        .into_iter()
+        .filter_map(|id| latest.remove(&id))
+        .collect()
+}
+
+fn read_alerts_with_path(
+    config: Option<PathBuf>,
+) -> Result<(PathBuf, Vec<Alert>), Box<dyn std::error::Error>> {
     let (cfg, _) = detection_load(config)?;
     let file = std::fs::File::open(&cfg.alerts_path).map_err(|e| {
         format!(
@@ -377,18 +428,91 @@ fn read_alerts(config: Option<PathBuf>) -> Result<Vec<Alert>, Box<dyn std::error
         )
     })?;
     use std::io::{BufRead, BufReader};
-    let mut out = Vec::new();
+    let mut raw = Vec::new();
     for line in BufReader::new(file).lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
         match serde_json::from_str::<Alert>(&line) {
-            Ok(a) => out.push(a),
+            Ok(a) => raw.push(a),
             Err(e) => eprintln!("warning: skipping malformed alert line: {e}"),
         }
     }
-    Ok(out)
+    Ok((cfg.alerts_path, dedup_latest(raw)))
+}
+
+fn read_alerts(config: Option<PathBuf>) -> Result<Vec<Alert>, Box<dyn std::error::Error>> {
+    Ok(read_alerts_with_path(config)?.1)
+}
+
+/// Lifecycle: open -> acknowledged -> resolved; resolved -> open (reopen).
+fn allowed_transition(from: &str, to: &str) -> bool {
+    matches!(
+        (from, to),
+        ("open", "acknowledged")
+            | ("open", "resolved")
+            | ("acknowledged", "resolved")
+            | ("resolved", "open")
+    )
+}
+
+fn now_rfc3339() -> String {
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    chrono::DateTime::from_timestamp(dur.as_secs() as i64, dur.subsec_nanos())
+        .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+        .unwrap_or_else(|| "1970-01-01T00:00:00.000000Z".to_string())
+}
+
+fn alerts_transition(
+    config: Option<PathBuf>,
+    id: String,
+    to: &str,
+    by: Option<String>,
+    note: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (path, alerts) = read_alerts_with_path(config)?;
+    let current = alerts
+        .iter()
+        .find(|a| a.alert_id == id)
+        .ok_or_else(|| format!("no alert with id {id}"))?
+        .clone();
+    if current.status == to {
+        return Err(format!("alert {id} is already {to}").into());
+    }
+    if !allowed_transition(&current.status, to) {
+        return Err(format!(
+            "invalid alert transition {} -> {to} for {id} (allowed: open->acknowledged, open->resolved, acknowledged->resolved, resolved->open)",
+            current.status
+        )
+        .into());
+    }
+    let actor = by
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_else(|| "unknown".to_string());
+    let now = now_rfc3339();
+    let mut next = current.clone();
+    next.history.push(soc_common::HistoryEntry {
+        at: now.clone(),
+        actor,
+        from: current.status.clone(),
+        to: to.to_string(),
+        note,
+    });
+    next.status = to.to_string();
+    next.updated_at = Some(now);
+
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path)?;
+    file.write_all(serde_json::to_string(&next)?.as_bytes())?;
+    file.write_all(b"\n")?;
+    file.flush()?;
+    file.sync_data()?;
+    println!("alert {id}: {} -> {to}", current.status);
+    Ok(())
 }
 
 fn alerts_list(
@@ -469,6 +593,81 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 status,
             } => alerts_list(config, limit, severity, technique, status),
             AlertsCmd::Show { config, id } => alerts_show(config, id),
+            AlertsCmd::Ack {
+                config,
+                id,
+                by,
+                note,
+            } => alerts_transition(config, id, "acknowledged", by, note),
+            AlertsCmd::Resolve {
+                config,
+                id,
+                by,
+                note,
+            } => alerts_transition(config, id, "resolved", by, note),
+            AlertsCmd::Reopen {
+                config,
+                id,
+                by,
+                note,
+            } => alerts_transition(config, id, "open", by, note),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alert(id: &str, status: &str) -> Alert {
+        Alert {
+            alert_id: id.into(),
+            rule_id: "r".into(),
+            name: "n".into(),
+            severity: "medium".into(),
+            confidence: "medium".into(),
+            first_seen: "2026-01-01T00:00:00Z".into(),
+            last_seen: "2026-01-01T00:00:00Z".into(),
+            count: 1,
+            hosts: vec![],
+            source_ip: None,
+            users: vec![],
+            mitre: soc_common::Mitre {
+                tactic: "t".into(),
+                technique: "T0000".into(),
+            },
+            evidence: soc_common::Evidence {
+                summary: "s".into(),
+                event_ids: vec![],
+                subsequent_success: false,
+            },
+            status: status.into(),
+            updated_at: None,
+            history: vec![],
+        }
+    }
+
+    #[test]
+    fn dedup_keeps_latest_version_per_id() {
+        let out = dedup_latest(vec![
+            alert("a:1", "open"),
+            alert("b:1", "open"),
+            alert("a:1", "resolved"),
+        ]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].alert_id, "a:1");
+        assert_eq!(out[0].status, "resolved");
+        assert_eq!(out[1].alert_id, "b:1");
+    }
+
+    #[test]
+    fn lifecycle_transitions() {
+        assert!(allowed_transition("open", "acknowledged"));
+        assert!(allowed_transition("open", "resolved"));
+        assert!(allowed_transition("acknowledged", "resolved"));
+        assert!(allowed_transition("resolved", "open"));
+        assert!(!allowed_transition("resolved", "acknowledged"));
+        assert!(!allowed_transition("acknowledged", "open"));
+        assert!(!allowed_transition("open", "open"));
     }
 }

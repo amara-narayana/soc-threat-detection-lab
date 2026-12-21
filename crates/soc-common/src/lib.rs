@@ -6,6 +6,6 @@ pub mod alert;
 pub mod config;
 pub mod event;
 
-pub use alert::{Alert, Evidence, Mitre};
+pub use alert::{Alert, Evidence, HistoryEntry, Mitre};
 pub use config::{Config, ConfigError};
 pub use event::{EcsEvent, SudoInfo};

@@ -23,6 +23,25 @@ pub struct Alert {
     pub mitre: Mitre,
     pub evidence: Evidence,
     pub status: String,
+    /// Last lifecycle transition time (RFC3339). Absent on the original
+    /// `open` version written by the detector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// Append-only investigation history carried in each alert version:
+    /// every ack/resolve/reopen appends a new alert line (same alert_id)
+    /// whose history extends this list. Readers use the latest version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<HistoryEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub at: String,
+    pub actor: String,
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

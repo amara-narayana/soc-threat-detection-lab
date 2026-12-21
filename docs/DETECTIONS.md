@@ -18,8 +18,17 @@ An alert is an **indicator with evidence**, never a confirmed compromise.
 Mechanics: per-key sliding windows, suppression per key after firing
 (window cleared), byte-offset + suppression state persisted atomically
 (`data/detection/state.json`), so restarts are idempotent. Alert IDs are
-deterministic: `rule:key:first_seen_epoch`. Alerts carry `status: open`;
-acknowledge/resolve workflow commands are **not yet implemented**.
+deterministic: `rule:key:first_seen_epoch`.
+
+Alert lifecycle (`socctl alerts ack|resolve|reopen <ID> --by <user> --note <text>`):
+`open → acknowledged → resolved`, plus `resolved → open` (reopen);
+same-state and other transitions are rejected. The alerts file is
+append-only: each transition appends a new version of the alert (same
+ID) whose `history` extends the previous one, and readers use the
+latest version — original evidence versions are never rewritten.
+Verified live on the T1548 test alert (ack → resolve with analyst note
+confirming authorized test activity; invalid resolved→acknowledged
+rejected; detector reruns do not resurrect resolved alerts).
 
 ## Test evidence (2026-12-21, this host)
 

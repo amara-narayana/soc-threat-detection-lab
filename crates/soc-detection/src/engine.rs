@@ -139,6 +139,8 @@ impl Engine {
                 subsequent_success,
             },
             status: "open".to_string(),
+            updated_at: None,
+            history: Vec::new(),
         }
     }
 

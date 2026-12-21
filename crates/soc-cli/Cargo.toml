@@ -12,5 +12,6 @@ path = "src/main.rs"
 soc-common = { path = "../soc-common" }
 soc-detection = { path = "../soc-detection" }
 serde_json.workspace = true
+chrono.workspace = true
 clap.workspace = true
 

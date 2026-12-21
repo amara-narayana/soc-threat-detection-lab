@@ -8,8 +8,8 @@ indexed for detection and Kibana investigation.
 **Status: Phase 2 implemented.** A real journald authentication adapter,
 ECS normalizer, durable local buffer, detection engine, and operator
 CLI exist and are tested against live journal records (a genuine sudo
-failure burst fired a T1548 alert). Elasticsearch storage, alert
-acknowledge/resolve workflow, dashboards, and the auditd/Zeek/nftables
+failure burst fired a T1548 alert, since acknowledged and resolved).
+Elasticsearch storage, dashboards, and the auditd/Zeek/nftables
 adapters are **planned, not implemented** — see `docs/PHASE-ZERO.md`
 and `docs/DETECTIONS.md`. Nothing here uses simulated telemetry or
 hardcoded alerts.
@@ -69,6 +69,8 @@ cargo run -p soc-cli -- rules list
 cargo run -p soc-cli -- rules validate
 cargo run -p soc-cli -- alerts list --technique T1548
 cargo run -p soc-cli -- alerts show <ALERT_ID>
+cargo run -p soc-cli -- alerts ack <ALERT_ID> --by <user> --note "investigating"
+cargo run -p soc-cli -- alerts resolve <ALERT_ID> --by <user> --note "conclusion"
 ```
 
 Buffer, checkpoint, and pidfile live under `data/buffer/` (git-ignored;
@@ -90,7 +92,7 @@ Actions: `authentication_failure`, `authentication_success`,
 ## Detection roadmap (not yet implemented)
 
 1. Elasticsearch storage (bulk, TLS, API key) against a remote endpoint — local ES+Kibana are infeasible in the 3 GB guest (see Phase Zero report).
-2. Alert acknowledge/resolve workflow over the alerts file (`status` field exists; commands not yet implemented).
+2. Alert lifecycle sync into Elasticsearch once storage exists (local ack/resolve/reopen over the alerts file is implemented).
 3. Kibana dashboards over real indices once Elasticsearch storage exists.
 4. auditd, Zeek (`conn/dns/ssh/notice.log`), and nftables log adapters.
 
