@@ -1,0 +1,11 @@
+# SOC lab auditd rules — intentionally narrow (review before loading).
+# Privilege configuration changes:
+-w /etc/sudoers -p wa -k priv_config
+-w /etc/sudoers.d/ -p wa -k priv_config
+# Identity database changes:
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/group -p wa -k identity
+# Privileged execution: execve with effective uid 0 by a real user.
+# b64 only (x86_64 lab host); add a b32 twin on 32-bit compat hosts.
+-a always,exit -F arch=b64 -S execve -F euid=0 -F auid>=1000 -k priv_exec

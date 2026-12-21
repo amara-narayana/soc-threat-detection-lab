@@ -101,6 +101,23 @@ adapters. Each gets its own verified milestone before being claimed.
 - Wazuh agent coexistence: avoid double-collecting the same sources at
   scale later; coordinate retention between the two.
 
+## Addendum — same day, after user approval to proceed
+
+- User approved the sudo-gated installs. The agent session still cannot
+  satisfy sudo (password required, verified), so `scripts/install-sensors.sh`
+  (auditd narrow rules + Zeek install + enabling sshd) is prepared for the
+  user to run in a terminal; it has **not** been executed.
+- Instead, SSH failure telemetry was generated genuinely with a
+  loopback-only, user-space sshd on 127.0.0.1:2222 under a transient
+  user unit (stopped after the test; port closed). Its logins could not
+  fully succeed unprivileged (no shadow/PAM), so only failure events
+  were produced this way.
+- Phase 2 implemented: detection engine + alerts over the local buffer
+  (`soc-detection`, `docs/DETECTIONS.md`). A genuine sudo-failure burst
+  fired a T1548 alert on production data; T1110 was verified in an
+  isolated `/tmp` copy only. Elasticsearch remains deferred pending an
+  endpoint; Kibana/auditd/Zeek adapters remain unimplemented.
+
 ## 7. Repository inspection (before modification)
 
 `github.com/amara-narayana/soc-threat-detection-lab` @ `45fbbb3` contained

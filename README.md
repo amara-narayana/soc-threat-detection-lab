@@ -5,13 +5,14 @@ host telemetry is collected, normalized to Elastic Common Schema (ECS),
 buffered durably, and — once an Elasticsearch endpoint is provisioned —
 indexed for detection and Kibana investigation.
 
-**Status: Phase 1 implemented.** A real journald authentication adapter,
-ECS normalizer, durable local buffer, and operator CLI exist and are
-tested against live journal records. Elasticsearch storage, the
-detection engine, alerting, dashboards, and the auditd/Zeek/nftables
+**Status: Phase 2 implemented.** A real journald authentication adapter,
+ECS normalizer, durable local buffer, detection engine, and operator
+CLI exist and are tested against live journal records (a genuine sudo
+failure burst fired a T1548 alert). Elasticsearch storage, alert
+acknowledge/resolve workflow, dashboards, and the auditd/Zeek/nftables
 adapters are **planned, not implemented** — see `docs/PHASE-ZERO.md`
-for the verified environment report and roadmap. Nothing here uses
-simulated telemetry or hardcoded alerts.
+and `docs/DETECTIONS.md`. Nothing here uses simulated telemetry or
+hardcoded alerts.
 
 ## Architecture
 
@@ -31,6 +32,7 @@ Crates (only what exists today):
 |---|---|
 | `soc-common` | ECS event model, collector configuration |
 | `soc-collector` | journald source adapter, normalization, durable buffer + checkpoint (`soc-collector` binary) |
+| `soc-detection` | streaming rules over the ECS buffer → alerts (`soc-detect` binary) |
 | `soc-cli` | operator CLI (`socctl` binary) |
 
 ## Build
@@ -59,6 +61,14 @@ cargo run -p soc-cli -- collector status
 cargo run -p soc-cli -- collector sources
 cargo run -p soc-cli -- events search --outcome failure --limit 20
 cargo run -p soc-cli -- events search --user narayana --query sudo
+
+# Detection: evaluate the buffer once (or poll continuously), then inspect alerts:
+cargo run -p soc-detection -- --once
+cargo run -p soc-detection --            # poll loop, Ctrl-C to stop cleanly
+cargo run -p soc-cli -- rules list
+cargo run -p soc-cli -- rules validate
+cargo run -p soc-cli -- alerts list --technique T1548
+cargo run -p soc-cli -- alerts show <ALERT_ID>
 ```
 
 Buffer, checkpoint, and pidfile live under `data/buffer/` (git-ignored;
@@ -80,13 +90,15 @@ Actions: `authentication_failure`, `authentication_success`,
 ## Detection roadmap (not yet implemented)
 
 1. Elasticsearch storage (bulk, TLS, API key) against a remote endpoint — local ES+Kibana are infeasible in the 3 GB guest (see Phase Zero report).
-2. Detections: SSH brute force (MITRE T1110), privilege escalation (T1548), lateral movement (T1021, needs a second authorized host).
-3. Alert lifecycle with evidence links; Kibana dashboards over real indices.
+2. Alert acknowledge/resolve workflow over the alerts file (`status` field exists; commands not yet implemented).
+3. Kibana dashboards over real indices once Elasticsearch storage exists.
 4. auditd, Zeek (`conn/dns/ssh/notice.log`), and nftables log adapters.
 
 ## Documentation
 
 - `docs/PHASE-ZERO.md` — verified environment, dependency, feasibility, architecture, installation plan, security considerations.
+- `docs/DETECTIONS.md` — rules, MITRE mapping, thresholds, test evidence, limitations.
+- `scripts/install-sensors.sh` — sudo-gated auditd/Zeek/sshd installation for a terminal (not executed by the agent; see Phase Zero).
 
 ## License
 
