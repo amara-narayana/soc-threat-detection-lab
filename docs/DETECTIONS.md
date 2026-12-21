@@ -14,6 +14,10 @@ An alert is an **indicator with evidence**, never a confirmed compromise.
 | `priv-esc.sudo-failure-burst` | T1548 Privilege Escalation | ≥3 sudo `authentication_failure` by same user in 300s | medium / medium |
 | `priv-esc.sudo-nonallowlisted` | T1548 Privilege Escalation | `sudo_command` by a user not in `sudo_allowlisted_users` (rule off when list is empty) | medium / low |
 | `lateral-movement.cross-host-auth` | T1021 Lateral Movement | Same user `authentication_success` on ≥2 distinct hosts in 3600s | high / low |
+| `ssh.success-after-failures` | T1078 Initial Access | ≥3 sshd failures from a source in 300s followed by a successful sshd login from that source | high / low |
+| `ssh.password-spray` | T1110 Credential Access | Failures for ≥3 distinct users from one source in 300s (checked after brute force, so same-user bursts report as brute force at the higher threshold) | medium / medium |
+| `priv-esc.sensitive-sudo` | T1548 Privilege Escalation | `sudo_command` whose executable basename is in the configurable sensitive list (shells, editors, account/package tools), for any user including allowlisted admins | medium / low |
+| `ssh.off-hours-success` | T1078 Initial Access | Successful sshd login outside the configured local-time window (`utc_offset_minutes`, allowed start/end; lab defaults UTC+05:30, 06:00–23:00) | low / low |
 
 Mechanics: per-key sliding windows, suppression per key after firing
 (window cleared), byte-offset + suppression state persisted atomically
@@ -44,13 +48,25 @@ rejected; detector reruns do not resurrect resolved alerts).
   failure. Production buffer/alerts were verified untouched.
 - Lateral movement cannot fire on this single-host lab by design; it
   needs a second authorized host emitting into the same buffer.
+- Genuine (same loopback test sshd, later the same day): publickey
+  login works unprivileged, so 3 rapid failures for distinct invalid
+  users (`alice`/`bob`/`carol`) followed by a real `Accepted publickey`
+  fired both `ssh.password-spray` (T1110) and
+  `ssh.success-after-failures` (T1078) on the production buffer; both
+  were then acked/resolved with the authorized-test analyst note.
+  Off-hours correctly did not fire (daytime IST).
+- `priv-esc.sensitive-sudo` and `ssh.off-hours-success` are covered by
+  unit tests only so far: a genuine sudo *success* needs the operator
+  password (unavailable to the agent), and off-hours needs a night-time
+  login.
 
 ## Known limitations
 
 - Detection runs over the local buffer until Elasticsearch storage
   exists; queries/dashboards in Kibana are not yet available.
-- SSH success path untested live: the unprivileged test sshd cannot
-  complete PAM/password logins (no shadow access), so `Accepted`
-  events are covered by unit tests only.
+- SSH *password* success path untested live: the unprivileged test
+  sshd cannot verify passwords (no shadow access). Publickey success
+  is tested live (above); password `Accepted` events rely on unit
+  tests until the system sshd is enabled via the install script.
 - A filtered journal line (`xfce4-screensaver` pam `account` failure)
   becomes an `auth_event`/`unknown` record; rules ignore it.

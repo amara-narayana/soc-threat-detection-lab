@@ -7,8 +7,9 @@ indexed for detection and Kibana investigation.
 
 **Status: Phase 2 implemented.** A real journald authentication adapter,
 ECS normalizer, durable local buffer, detection engine, and operator
-CLI exist and are tested against live journal records (a genuine sudo
-failure burst fired a T1548 alert, since acknowledged and resolved).
+CLI exist and are tested against live journal records (genuine sudo
+failure burst, SSH password-spray, and success-after-failures alerts
+fired on authorized test activity and were acknowledged/resolved).
 Elasticsearch storage, dashboards, and the auditd/Zeek/nftables
 adapters are **planned, not implemented** — see `docs/PHASE-ZERO.md`
 and `docs/DETECTIONS.md`. Nothing here uses simulated telemetry or
