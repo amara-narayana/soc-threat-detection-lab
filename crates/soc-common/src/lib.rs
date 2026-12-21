@@ -2,8 +2,10 @@
 //! Only functionality that exists today lives here; storage (Elasticsearch)
 //! and detection types will be added alongside their implementations.
 
+pub mod alert;
 pub mod config;
 pub mod event;
 
+pub use alert::{Alert, Evidence, Mitre};
 pub use config::{Config, ConfigError};
 pub use event::{EcsEvent, SudoInfo};

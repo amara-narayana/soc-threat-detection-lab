@@ -383,6 +383,7 @@ dependencies = [
  "clap",
  "serde_json",
  "soc-common",
+ "soc-detection",
 ]
 
 [[package]]
@@ -407,6 +408,22 @@ dependencies = [
  "serde",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "soc-detection"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "serde",
+ "serde_json",
+ "soc-common",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

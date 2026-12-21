@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/soc-common", "crates/soc-collector", "crates/soc-cli"]
+members = ["crates/soc-common", "crates/soc-collector", "crates/soc-detection", "crates/soc-cli"]
 
 [workspace.package]
 edition = "2021"

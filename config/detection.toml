@@ -1,0 +1,28 @@
+# soc-detect configuration. buffer_path must match collector.toml.
+buffer_path = "data/buffer/auth-events.ndjson"
+alerts_path = "data/alerts/alerts.ndjson"
+state_path = "data/detection/state.json"
+poll_seconds = 2
+
+# Users whose sudo use is expected administration on this host.
+# Top-level key: must appear before any [section] below.
+# Empty list disables the non-allowlisted-sudo rule.
+sudo_allowlisted_users = ["narayana"]
+
+[ssh_bruteforce]
+enabled = true
+threshold = 5
+window_seconds = 300
+suppression_seconds = 3600
+
+[sudo_failure_burst]
+enabled = true
+threshold = 3
+window_seconds = 300
+suppression_seconds = 3600
+
+[lateral_movement]
+enabled = true
+min_hosts = 2
+window_seconds = 3600
+suppression_seconds = 3600

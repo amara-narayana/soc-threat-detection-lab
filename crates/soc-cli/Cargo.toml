@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 soc-common = { path = "../soc-common" }
+soc-detection = { path = "../soc-detection" }
 serde_json.workspace = true
 clap.workspace = true
 

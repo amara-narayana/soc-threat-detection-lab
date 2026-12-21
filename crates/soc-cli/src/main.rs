@@ -6,7 +6,8 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
-use soc_common::Config;
+use soc_common::{Alert, Config};
+use soc_detection::DetectionConfig;
 
 #[derive(Parser)]
 #[command(name = "socctl", about = "SOC platform operator CLI")]
@@ -29,6 +30,51 @@ enum Cmd {
     Events {
         #[command(subcommand)]
         cmd: EventsCmd,
+    },
+    Rules {
+        #[command(subcommand)]
+        cmd: RulesCmd,
+    },
+    Alerts {
+        #[command(subcommand)]
+        cmd: AlertsCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum RulesCmd {
+    /// List configured detection rules and thresholds.
+    List {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Parse and validate the detection config without firing anything.
+    Validate {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AlertsCmd {
+    /// List alerts from the alerts file (most recent last).
+    List {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long, default_value = "20")]
+        limit: usize,
+        #[arg(long, help = "severity filter, e.g. high")]
+        severity: Option<String>,
+        #[arg(long, help = "MITRE technique filter, e.g. T1110")]
+        technique: Option<String>,
+        #[arg(long, help = "status filter, e.g. open")]
+        status: Option<String>,
+    },
+    /// Show one alert as JSON by alert_id.
+    Show {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        id: String,
     },
 }
 
@@ -265,6 +311,133 @@ fn events_search(
     Ok(())
 }
 
+fn detection_load(
+    path: Option<PathBuf>,
+) -> Result<(DetectionConfig, bool), Box<dyn std::error::Error>> {
+    let effective = match path {
+        Some(p) => Some(p),
+        None if Path::new("config/detection.toml").exists() => {
+            Some(PathBuf::from("config/detection.toml"))
+        }
+        None => None,
+    };
+    let from_file = effective.is_some();
+    Ok((DetectionConfig::load(effective.as_deref())?, from_file))
+}
+
+fn rules_list(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let (cfg, from_file) = detection_load(config)?;
+    let src = if from_file {
+        "config file"
+    } else {
+        "built-in defaults"
+    };
+    println!("detection config: {src}");
+    println!(
+        "ssh-brute-force              enabled={} threshold={} window={}s suppression={}s  [T1110 Credential Access]",
+        cfg.ssh_bruteforce.enabled, cfg.ssh_bruteforce.threshold, cfg.ssh_bruteforce.window_seconds, cfg.ssh_bruteforce.suppression_seconds
+    );
+    println!(
+        "priv-esc.sudo-failure-burst  enabled={} threshold={} window={}s suppression={}s  [T1548 Privilege Escalation]",
+        cfg.sudo_failure_burst.enabled, cfg.sudo_failure_burst.threshold, cfg.sudo_failure_burst.window_seconds, cfg.sudo_failure_burst.suppression_seconds
+    );
+    println!(
+        "priv-esc.sudo-nonallowlisted enabled={} allowlist={:?}  [T1548 Privilege Escalation]",
+        !cfg.sudo_allowlisted_users.is_empty(),
+        cfg.sudo_allowlisted_users
+    );
+    println!(
+        "lateral-movement.cross-host  enabled={} min_hosts={} window={}s suppression={}s  [T1021 Lateral Movement]",
+        cfg.lateral_movement.enabled, cfg.lateral_movement.min_hosts, cfg.lateral_movement.window_seconds, cfg.lateral_movement.suppression_seconds
+    );
+    println!(
+        "buffer={} alerts={}",
+        cfg.buffer_path.display(),
+        cfg.alerts_path.display()
+    );
+    Ok(())
+}
+
+fn rules_validate(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let (cfg, from_file) = detection_load(config)?;
+    cfg.validate()?;
+    println!(
+        "detection config valid ({}); no rules were evaluated",
+        if from_file { "file" } else { "defaults" }
+    );
+    Ok(())
+}
+
+fn read_alerts(config: Option<PathBuf>) -> Result<Vec<Alert>, Box<dyn std::error::Error>> {
+    let (cfg, _) = detection_load(config)?;
+    let file = std::fs::File::open(&cfg.alerts_path).map_err(|e| {
+        format!(
+            "cannot open alerts file {}: {e} (has soc-detect run?)",
+            cfg.alerts_path.display()
+        )
+    })?;
+    use std::io::{BufRead, BufReader};
+    let mut out = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Alert>(&line) {
+            Ok(a) => out.push(a),
+            Err(e) => eprintln!("warning: skipping malformed alert line: {e}"),
+        }
+    }
+    Ok(out)
+}
+
+fn alerts_list(
+    config: Option<PathBuf>,
+    limit: usize,
+    severity: Option<String>,
+    technique: Option<String>,
+    status: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let alerts = read_alerts(config)?;
+    let filtered: Vec<&Alert> = alerts
+        .iter()
+        .filter(|a| severity.as_deref().is_none_or(|s| a.severity == s))
+        .filter(|a| technique.as_deref().is_none_or(|t| a.mitre.technique == t))
+        .filter(|a| status.as_deref().is_none_or(|s| a.status == s))
+        .collect();
+    let start = filtered.len().saturating_sub(limit.max(1));
+    for a in &filtered[start..] {
+        println!(
+            "{}  {:<6} {:<10} {}  users={:?} count={} first={} status={}",
+            a.alert_id,
+            a.severity,
+            a.mitre.technique,
+            a.rule_id,
+            a.users,
+            a.count,
+            a.first_seen,
+            a.status
+        );
+    }
+    eprintln!(
+        "{} alert(s) matched, {} printed",
+        filtered.len(),
+        filtered.len() - start
+    );
+    Ok(())
+}
+
+fn alerts_show(config: Option<PathBuf>, id: String) -> Result<(), Box<dyn std::error::Error>> {
+    let alerts = read_alerts(config)?;
+    match alerts.iter().find(|a| a.alert_id == id) {
+        Some(a) => {
+            println!("{}", serde_json::to_string_pretty(a)?);
+            Ok(())
+        }
+        None => Err(format!("no alert with id {id}").into()),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     match cli.cmd {
@@ -282,6 +455,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 user,
                 query,
             } => events_search(config, limit, outcome, action, user, query),
+        },
+        Cmd::Rules { cmd } => match cmd {
+            RulesCmd::List { config } => rules_list(config),
+            RulesCmd::Validate { config } => rules_validate(config),
+        },
+        Cmd::Alerts { cmd } => match cmd {
+            AlertsCmd::List {
+                config,
+                limit,
+                severity,
+                technique,
+                status,
+            } => alerts_list(config, limit, severity, technique, status),
+            AlertsCmd::Show { config, id } => alerts_show(config, id),
         },
     }
 }
