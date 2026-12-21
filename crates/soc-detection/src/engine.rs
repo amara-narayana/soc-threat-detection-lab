@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Timelike, Utc};
 use serde_json::Value;
 use soc_common::{Alert, Evidence, Mitre};
 
@@ -58,6 +58,8 @@ fn unique_sorted(mut items: Vec<String>) -> Vec<String> {
 pub struct Engine {
     cfg: DetectionConfig,
     brute_windows: HashMap<String, VecDeque<Probe>>,
+    /// All recent sshd failures per source IP (for spray / success-after rules).
+    fail_history: HashMap<String, VecDeque<Probe>>,
     brute_successes: HashMap<String, VecDeque<DateTime<Utc>>>,
     sudo_windows: HashMap<String, VecDeque<Probe>>,
     lateral_windows: HashMap<String, VecDeque<Probe>>,
@@ -71,6 +73,7 @@ impl Engine {
         Self {
             cfg,
             brute_windows: HashMap::new(),
+            fail_history: HashMap::new(),
             brute_successes: HashMap::new(),
             sudo_windows: HashMap::new(),
             lateral_windows: HashMap::new(),
@@ -183,16 +186,117 @@ impl Engine {
             event_id,
         };
 
-        // --- SSH brute force (T1110) ---
+        // --- SSH success-based rules ---
         if process_name == "sshd" && action == "authentication_success" {
             let key = source_ip.clone().unwrap_or_else(|| "unknown".into());
-            let w = self.brute_successes.entry(key).or_default();
-            let cutoff = now - TimeDelta::seconds(self.cfg.ssh_bruteforce.window_seconds as i64);
-            while w.front().is_some_and(|t| *t < cutoff) {
-                w.pop_front();
+            // Record for the brute-force subsequent-success evidence flag.
+            {
+                let w = self.brute_successes.entry(key.clone()).or_default();
+                let cutoff =
+                    now - TimeDelta::seconds(self.cfg.ssh_bruteforce.window_seconds as i64);
+                while w.front().is_some_and(|t| *t < cutoff) {
+                    w.pop_front();
+                }
+                w.push_back(now);
             }
-            w.push_back(now);
+            // Successful login after failures from same source (T1078).
+            if self.cfg.ssh_success_after_failures.enabled {
+                let r = &self.cfg.ssh_success_after_failures;
+                let cutoff = now - TimeDelta::seconds(r.window_seconds as i64);
+                let prior: Vec<Probe> = self
+                    .fail_history
+                    .get(&key)
+                    .map(|w| w.iter().filter(|p| p.ts >= cutoff).cloned().collect())
+                    .unwrap_or_default();
+                let skey = format!("success-after:{key}");
+                if prior.len() as u64 >= r.min_prior_failures
+                    && !self.suppressed(&skey, now, r.suppression_seconds)
+                {
+                    let mut probes = prior.clone();
+                    probes.push(probe.clone());
+                    let summary = format!(
+                        "{} failed SSH authentication(s) from {} within {}s followed by successful authentication for {}",
+                        prior.len(),
+                        key,
+                        r.window_seconds,
+                        user.as_deref().unwrap_or("unknown")
+                    );
+                    let alert = self.make_alert(
+                        "ssh.success-after-failures",
+                        "Successful SSH Login After Authentication Failures",
+                        "high",
+                        "low",
+                        &key,
+                        &probes,
+                        Some(key.clone()),
+                        Mitre {
+                            tactic: "Initial Access".into(),
+                            technique: "T1078".into(),
+                        },
+                        summary,
+                        false,
+                    );
+                    self.suppression.insert(skey, now);
+                    self.fail_history.remove(&key);
+                    return Some(alert);
+                }
+            }
+            // Off-hours successful SSH authentication.
+            if self.cfg.off_hours_ssh.enabled {
+                let r = &self.cfg.off_hours_ssh;
+                let utc_min = (now.hour() * 60 + now.minute()) as i64;
+                let local_min = ((utc_min + i64::from(r.utc_offset_minutes)) % 1440 + 1440) % 1440;
+                let outside = local_min < i64::from(r.allowed_start_minute)
+                    || local_min >= i64::from(r.allowed_end_minute);
+                if outside {
+                    let skey = format!("off-hours:{}@{key}", user.as_deref().unwrap_or("unknown"));
+                    if !self.suppressed(&skey, now, r.suppression_seconds) {
+                        let summary = format!(
+                            "successful SSH authentication for {} from {} at local time {:02}:{:02}, outside allowed window {:02}:{:02}-{:02}:{:02}",
+                            user.as_deref().unwrap_or("unknown"),
+                            key,
+                            local_min / 60,
+                            local_min % 60,
+                            r.allowed_start_minute / 60,
+                            r.allowed_start_minute % 60,
+                            r.allowed_end_minute / 60,
+                            r.allowed_end_minute % 60
+                        );
+                        let alert = self.make_alert(
+                            "ssh.off-hours-success",
+                            "Off-Hours Successful SSH Authentication",
+                            "low",
+                            "low",
+                            &skey,
+                            std::slice::from_ref(&probe),
+                            Some(key.clone()),
+                            Mitre {
+                                tactic: "Initial Access".into(),
+                                technique: "T1078".into(),
+                            },
+                            summary,
+                            false,
+                        );
+                        self.suppression.insert(skey, now);
+                        return Some(alert);
+                    }
+                }
+            }
         }
+        // Track every sshd failure for spray / success-after rules,
+        // independent of the brute-force rule's own window.
+        if process_name == "sshd" && action == "authentication_failure" {
+            let key = source_ip.clone().unwrap_or_else(|| "unknown".into());
+            let max_window = self
+                .cfg
+                .ssh_bruteforce
+                .window_seconds
+                .max(self.cfg.password_spray.window_seconds)
+                .max(self.cfg.ssh_success_after_failures.window_seconds);
+            Self::push_pruned(&mut self.fail_history, key, probe.clone(), max_window);
+        }
+
+        // --- SSH brute force (T1110) ---
         if self.cfg.ssh_bruteforce.enabled
             && process_name == "sshd"
             && action == "authentication_failure"
@@ -240,6 +344,54 @@ impl Engine {
             }
         }
 
+        // --- SSH password spraying (T1110): many distinct users from
+        // one source. Checked after brute force so a same-user burst is
+        // reported as brute force first. ---
+        if self.cfg.password_spray.enabled
+            && process_name == "sshd"
+            && action == "authentication_failure"
+        {
+            let key = source_ip.clone().unwrap_or_else(|| "unknown".into());
+            let r = &self.cfg.password_spray;
+            let cutoff = now - TimeDelta::seconds(r.window_seconds as i64);
+            let probes: Vec<Probe> = self
+                .fail_history
+                .get(&key)
+                .map(|w| w.iter().filter(|p| p.ts >= cutoff).cloned().collect())
+                .unwrap_or_default();
+            let distinct =
+                unique_sorted(probes.iter().filter_map(|p| p.user.clone()).collect()).len();
+            let skey = format!("spray:{key}");
+            if distinct >= r.min_distinct_users
+                && !self.suppressed(&skey, now, r.suppression_seconds)
+            {
+                let summary = format!(
+                    "failed SSH authentication(s) for {} distinct users from {} within {}s (threshold {})",
+                    distinct,
+                    key,
+                    r.window_seconds,
+                    r.min_distinct_users
+                );
+                let alert = self.make_alert(
+                    "ssh.password-spray",
+                    "SSH Password Spraying Pattern",
+                    "medium",
+                    "medium",
+                    &key,
+                    &probes,
+                    Some(key.clone()),
+                    Mitre {
+                        tactic: "Credential Access".into(),
+                        technique: "T1110".into(),
+                    },
+                    summary,
+                    false,
+                );
+                self.suppression.insert(skey, now);
+                return Some(alert);
+            }
+        }
+
         // --- Privilege escalation indicators (T1548) ---
         if self.cfg.sudo_failure_burst.enabled && action == "authentication_failure" && has_sudo {
             let key = user.clone().unwrap_or_else(|| "unknown".into());
@@ -278,6 +430,37 @@ impl Engine {
                 self.suppression.insert(key.clone(), now);
                 self.sudo_windows.remove(&key);
                 return Some(alert);
+            }
+        }
+        if action == "sudo_command" && self.cfg.sensitive_sudo.enabled {
+            if let Some(cmd) = &sudo_command {
+                let exe = cmd.split_whitespace().next().unwrap_or("");
+                let base = exe.rsplit('/').next().unwrap_or(exe);
+                if self.cfg.sensitive_sudo.commands.iter().any(|c| c == base) {
+                    let actor = user.clone().unwrap_or_else(|| "unknown".into());
+                    let key = format!("{actor}:{cmd}");
+                    let skey = format!("sensitive-sudo:{key}");
+                    if !self.suppressed(&skey, now, self.cfg.sensitive_sudo.suppression_seconds) {
+                        let summary = format!("sensitive command via sudo by {actor}: {cmd}");
+                        let alert = self.make_alert(
+                            "priv-esc.sensitive-sudo",
+                            "Sensitive Command Executed Via Sudo",
+                            "medium",
+                            "low",
+                            &key,
+                            std::slice::from_ref(&probe),
+                            None,
+                            Mitre {
+                                tactic: "Privilege Escalation".into(),
+                                technique: "T1548".into(),
+                            },
+                            summary,
+                            false,
+                        );
+                        self.suppression.insert(skey, now);
+                        return Some(alert);
+                    }
+                }
             }
         }
         if action == "sudo_command" && !self.cfg.sudo_allowlisted_users.is_empty() {
@@ -382,6 +565,9 @@ mod tests {
         c.ssh_bruteforce.threshold = 3;
         c.sudo_failure_burst.threshold = 3;
         c.sudo_allowlisted_users = vec!["alice".into()];
+        // Off-hours is exercised by its own test; other tests use
+        // midnight-UTC timestamps that are off-hours in IST.
+        c.off_hours_ssh.enabled = false;
         c
     }
 
@@ -573,5 +759,151 @@ mod tests {
             .expect("cross-host fires");
         assert_eq!(a.mitre.technique, "T1021");
         assert_eq!(a.hosts.len(), 2);
+    }
+
+    #[test]
+    fn success_after_failures_fires() {
+        // Raise brute threshold so it does not fire (and return) first.
+        let mut c = test_cfg();
+        c.ssh_bruteforce.threshold = 5;
+        let mut e = Engine::new(c);
+        for (i, ts) in [
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:10Z",
+            "2026-01-01T00:00:20Z",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let _ = i;
+            assert!(e
+                .process(&ev(
+                    ts,
+                    "authentication_failure",
+                    "bob",
+                    Some("203.0.113.9"),
+                    "sshd",
+                    "h1"
+                ))
+                .is_none());
+        }
+        let a = e
+            .process(&ev(
+                "2026-01-01T00:00:30Z",
+                "authentication_success",
+                "bob",
+                Some("203.0.113.9"),
+                "sshd",
+                "h1",
+            ))
+            .expect("success-after-failures fires");
+        assert_eq!(a.rule_id, "ssh.success-after-failures");
+        assert_eq!(a.mitre.technique, "T1078");
+        assert_eq!(a.count, 4); // 3 failures + the success
+    }
+
+    #[test]
+    fn password_spray_fires_on_distinct_users() {
+        // Production brute threshold is 5: spray (3 distinct users)
+        // fires before brute force would.
+        let mut c = test_cfg();
+        c.ssh_bruteforce.threshold = 5;
+        let mut e = Engine::new(c);
+        assert!(e
+            .process(&ev(
+                "2026-01-01T00:00:00Z",
+                "authentication_failure",
+                "u1",
+                Some("203.0.113.9"),
+                "sshd",
+                "h1"
+            ))
+            .is_none());
+        assert!(e
+            .process(&ev(
+                "2026-01-01T00:00:10Z",
+                "authentication_failure",
+                "u2",
+                Some("203.0.113.9"),
+                "sshd",
+                "h1"
+            ))
+            .is_none());
+        let a = e
+            .process(&ev(
+                "2026-01-01T00:00:20Z",
+                "authentication_failure",
+                "u3",
+                Some("203.0.113.9"),
+                "sshd",
+                "h1",
+            ))
+            .expect("spray fires");
+        assert_eq!(a.rule_id, "ssh.password-spray");
+        assert_eq!(a.users.len(), 3);
+    }
+
+    #[test]
+    fn sensitive_sudo_fires_even_for_allowlisted() {
+        let mut e = Engine::new(test_cfg());
+        let mut v = ev(
+            "2026-01-01T00:00:00Z",
+            "sudo_command",
+            "alice",
+            None,
+            "bash",
+            "h1",
+        );
+        v["sudo"] = json!({"target_user": "root", "command": "/bin/bash"});
+        let a = e.process(&v).expect("sensitive sudo fires");
+        assert_eq!(a.rule_id, "priv-esc.sensitive-sudo");
+        assert_eq!(a.mitre.technique, "T1548");
+        // ordinary allowlisted command does not fire sensitive rule
+        let mut v2 = ev(
+            "2026-01-01T00:01:00Z",
+            "sudo_command",
+            "alice",
+            None,
+            "id",
+            "h1",
+        );
+        v2["sudo"] = json!({"target_user": "root", "command": "/usr/bin/id"});
+        assert!(e.process(&v2).is_none());
+    }
+
+    #[test]
+    fn off_hours_success_fires() {
+        // UTC+05:30, allowed 06:00-23:00 local (test_cfg disables the
+        // rule by default; enable it here).
+        // 21:30Z = 03:00 IST next day -> outside window.
+        let mut c = test_cfg();
+        c.off_hours_ssh.enabled = true;
+        let mut e = Engine::new(c);
+        let a = e
+            .process(&ev(
+                "2026-01-01T21:30:00Z",
+                "authentication_success",
+                "bob",
+                Some("203.0.113.9"),
+                "sshd",
+                "h1",
+            ))
+            .expect("off-hours fires");
+        assert_eq!(a.rule_id, "ssh.off-hours-success");
+        assert_eq!(a.severity, "low");
+        // 06:30Z = 12:00 IST -> inside window, no alert.
+        let mut c2 = test_cfg();
+        c2.off_hours_ssh.enabled = true;
+        let mut e2 = Engine::new(c2);
+        assert!(e2
+            .process(&ev(
+                "2026-01-01T06:30:00Z",
+                "authentication_success",
+                "bob",
+                Some("203.0.113.9"),
+                "sshd",
+                "h1",
+            ))
+            .is_none());
     }
 }

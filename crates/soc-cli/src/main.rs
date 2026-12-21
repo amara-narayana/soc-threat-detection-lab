@@ -381,6 +381,34 @@ fn rules_list(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
         cfg.lateral_movement.enabled, cfg.lateral_movement.min_hosts, cfg.lateral_movement.window_seconds, cfg.lateral_movement.suppression_seconds
     );
     println!(
+        "ssh.success-after-failures   enabled={} min_prior={} window={}s suppression={}s  [T1078 Initial Access]",
+        cfg.ssh_success_after_failures.enabled,
+        cfg.ssh_success_after_failures.min_prior_failures,
+        cfg.ssh_success_after_failures.window_seconds,
+        cfg.ssh_success_after_failures.suppression_seconds
+    );
+    println!(
+        "ssh.password-spray           enabled={} min_distinct_users={} window={}s suppression={}s  [T1110 Credential Access]",
+        cfg.password_spray.enabled,
+        cfg.password_spray.min_distinct_users,
+        cfg.password_spray.window_seconds,
+        cfg.password_spray.suppression_seconds
+    );
+    println!(
+        "priv-esc.sensitive-sudo      enabled={} commands={}  [T1548 Privilege Escalation]",
+        cfg.sensitive_sudo.enabled,
+        cfg.sensitive_sudo.commands.len()
+    );
+    println!(
+        "ssh.off-hours-success        enabled={} utc_offset={}min allowed={:02}:{:02}-{:02}:{:02} local  [T1078 Initial Access]",
+        cfg.off_hours_ssh.enabled,
+        cfg.off_hours_ssh.utc_offset_minutes,
+        cfg.off_hours_ssh.allowed_start_minute / 60,
+        cfg.off_hours_ssh.allowed_start_minute % 60,
+        cfg.off_hours_ssh.allowed_end_minute / 60,
+        cfg.off_hours_ssh.allowed_end_minute % 60
+    );
+    println!(
         "buffer={} alerts={}",
         cfg.buffer_path.display(),
         cfg.alerts_path.display()

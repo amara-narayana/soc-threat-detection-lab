@@ -21,6 +21,31 @@ threshold = 3
 window_seconds = 300
 suppression_seconds = 3600
 
+[ssh_success_after_failures]
+enabled = true
+min_prior_failures = 3
+window_seconds = 300
+suppression_seconds = 3600
+
+[password_spray]
+enabled = true
+min_distinct_users = 3
+window_seconds = 300
+suppression_seconds = 3600
+
+[sensitive_sudo]
+enabled = true
+suppression_seconds = 3600
+commands = ["sh", "bash", "zsh", "su", "visudo", "passwd", "chmod", "chown", "systemctl", "apt", "apt-get", "dpkg", "vim", "vi", "nano", "less", "more", "env", "find", "python3", "perl"]
+
+[off_hours_ssh]
+enabled = true
+# Host local offset from UTC in minutes (330 = UTC+05:30, IST lab host).
+utc_offset_minutes = 330
+allowed_start_minute = 360
+allowed_end_minute = 1380
+suppression_seconds = 3600
+
 [lateral_movement]
 enabled = true
 min_hosts = 2
