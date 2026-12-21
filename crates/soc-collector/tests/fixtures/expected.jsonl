@@ -1,0 +1,5 @@
+{"action":"authentication_failure","outcome":"failure","user":"admin","source_ip":"203.0.113.7","sudo_target":null}
+{"action":"authentication_success","outcome":"success","user":"alice","source_ip":"198.51.100.3","sudo_target":null}
+{"action":"session_opened","outcome":"success","user":"lightdm","source_ip":null,"sudo_target":null}
+{"action":"sudo_command","outcome":"success","user":"narayana","source_ip":null,"sudo_target":"root"}
+{"action":"authentication_failure","outcome":"failure","user":"narayana","source_ip":null,"sudo_target":"root"}

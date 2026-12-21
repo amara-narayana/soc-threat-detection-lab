@@ -36,6 +36,9 @@ pub struct Config {
     /// `sync_data` + checkpoint after this many written events
     /// (1 = every event; authentication volume is low).
     pub sync_every_events: usize,
+    /// Rotate the buffer (keeping one `.1` generation) when it grows past
+    /// this size in bytes. 0 disables rotation.
+    pub max_buffer_bytes: u64,
 }
 
 impl Default for Config {
@@ -48,6 +51,7 @@ impl Default for Config {
             dataset: "linux.auth.journald".to_string(),
             max_line_bytes: 65_536,
             sync_every_events: 1,
+            max_buffer_bytes: 64 * 1024 * 1024,
         }
     }
 }

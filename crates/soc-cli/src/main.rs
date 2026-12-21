@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
-use soc_common::{Alert, Config};
+use soc_common::{acquire_lock, lock_path_for, Alert, Config};
 use soc_detection::DetectionConfig;
 
 #[derive(Parser)]
@@ -485,6 +485,21 @@ fn allowed_transition(from: &str, to: &str) -> bool {
     )
 }
 
+fn validate_actor_note(
+    actor: &str,
+    note: &Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if actor.trim().is_empty() || actor.chars().any(|c| c.is_control()) {
+        return Err("actor must be non-empty and contain no control characters".into());
+    }
+    if let Some(n) = note {
+        if n.chars().any(|c| c.is_control()) {
+            return Err("note must contain no control characters".into());
+        }
+    }
+    Ok(())
+}
+
 fn now_rfc3339() -> String {
     let dur = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -501,6 +516,11 @@ fn alerts_transition(
     by: Option<String>,
     note: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Serialize against concurrent transitions and detector appends:
+    // lock is held across read-modify-append.
+    let (cfg, _) = detection_load(config.clone())?;
+    let _lock = acquire_lock(&lock_path_for(&cfg.alerts_path), 100)
+        .map_err(|e| format!("{e} (alerts file is being written)"))?;
     let (path, alerts) = read_alerts_with_path(config)?;
     let current = alerts
         .iter()
@@ -521,6 +541,7 @@ fn alerts_transition(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| std::env::var("USER").ok())
         .unwrap_or_else(|| "unknown".to_string());
+    validate_actor_note(&actor, &note)?;
     let now = now_rfc3339();
     let mut next = current.clone();
     next.history.push(soc_common::HistoryEntry {
@@ -697,5 +718,14 @@ mod tests {
         assert!(!allowed_transition("resolved", "acknowledged"));
         assert!(!allowed_transition("acknowledged", "open"));
         assert!(!allowed_transition("open", "open"));
+    }
+
+    #[test]
+    fn actor_note_validation() {
+        assert!(validate_actor_note("narayana", &Some("ok note".into())).is_ok());
+        assert!(validate_actor_note("narayana", &None).is_ok());
+        assert!(validate_actor_note("", &None).is_err());
+        assert!(validate_actor_note("a\nb", &None).is_err());
+        assert!(validate_actor_note("ok", &Some("bad\nnote".into())).is_err());
     }
 }

@@ -8,3 +8,5 @@ dataset = "linux.auth.journald"
 max_line_bytes = 65536
 # sync_data + checkpoint update after this many events (1 = every event).
 sync_every_events = 1
+# Rotate buffer past this size (one .1 generation kept). 0 disables.
+max_buffer_bytes = 67108864
