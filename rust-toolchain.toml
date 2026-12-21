@@ -1,0 +1,7 @@
+# Supported toolchain: current stable (see CONTRIBUTING.md).
+# The code uses stable features available since Rust 1.87
+# (e.g. integer `is_multiple_of`); CI builds on stable.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

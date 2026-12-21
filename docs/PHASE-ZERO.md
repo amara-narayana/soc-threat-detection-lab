@@ -118,6 +118,23 @@ adapters. Each gets its own verified milestone before being claimed.
   isolated `/tmp` copy only. Elasticsearch remains deferred pending an
   endpoint; Kibana/auditd/Zeek adapters remain unimplemented.
 
+## Addendum 2 — External audit, Phase 1 reliability (same day)
+
+An external source-level audit rated reliability/CI as the top gaps
+(Elasticsearch explicitly deferred). Baseline first: fmt, check,
+clippy `-D warnings`, 21 tests, release build — all passed unchanged.
+Phase 1 then implemented and live-verified: exclusive locks
+(collector/detector/alerts), supervised `journalctl` restart with
+backoff (kill-tested), partial-NDJSON-safe detector offsets,
+corrupt state recovery (`state.json.corrupt`) and checkpoint
+validation, rotation detection (inode + head fingerprint, same-size
+replacement tested), buffer rotation with one retained generation,
+`0600` telemetry files, concurrent-transition serialization, plus
+CI workflow, `cargo audit`, MIT LICENSE, toolchain/Dependabot files,
+threat model, and sanitized journal fixtures. Remaining audit items:
+auditd/Zeek/nftables sources (sudo-gated install script still pending
+operator execution), Elasticsearch storage, multi-host validation.
+
 ## 7. Repository inspection (before modification)
 
 `github.com/amara-narayana/soc-threat-detection-lab` @ `45fbbb3` contained

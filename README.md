@@ -10,6 +10,10 @@ ECS normalizer, durable local buffer, detection engine, and operator
 CLI exist and are tested against live journal records (genuine sudo
 failure burst, SSH password-spray, and success-after-failures alerts
 fired on authorized test activity and were acknowledged/resolved).
+Phase 1 reliability (post-audit): supervised `journalctl` restart with
+backoff, single-instance locks, buffer rotation, partial-line-safe
+detector offsets, corrupt state/checkpoint recovery, `0600` telemetry
+files, CI + fixture tests — see `docs/THREAT-MODEL.md`.
 Elasticsearch storage, dashboards, and the auditd/Zeek/nftables
 adapters are **planned, not implemented** — see `docs/PHASE-ZERO.md`
 and `docs/DETECTIONS.md`. Nothing here uses simulated telemetry or
@@ -101,6 +105,8 @@ Actions: `authentication_failure`, `authentication_success`,
 
 - `docs/PHASE-ZERO.md` — verified environment, dependency, feasibility, architecture, installation plan, security considerations.
 - `docs/DETECTIONS.md` — rules, MITRE mapping, thresholds, test evidence, limitations.
+- `docs/THREAT-MODEL.md` — trust boundaries, corruption/rotation handling, residual risks.
+- `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` — development, disclosure, and release notes.
 - `scripts/install-sensors.sh` — sudo-gated auditd/Zeek/sshd installation for a terminal (not executed by the agent; see Phase Zero).
 
 ## License

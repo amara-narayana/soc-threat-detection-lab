@@ -24,6 +24,16 @@ Mechanics: per-key sliding windows, suppression per key after firing
 (`data/detection/state.json`), so restarts are idempotent. Alert IDs are
 deterministic: `rule:key:first_seen_epoch`.
 
+Reliability (audit Phase 1, verified live): the detector only advances
+its offset past complete newline-terminated records (partial writes are
+retried next pass); buffer rotation/replacement — including same-size
+replacement — is detected via inode + head fingerprint and restarts
+from offset 0; corrupt state JSON is moved to `state.json.corrupt` and
+reported; collector/detector/`socctl` writers serialize via advisory
+file locks; telemetry files are `0600`; the collector supervises
+`journalctl` with bounded restart backoff and validates checkpoint
+cursors before trusting them.
+
 Alert lifecycle (`socctl alerts ack|resolve|reopen <ID> --by <user> --note <text>`):
 `open → acknowledged → resolved`, plus `resolved → open` (reopen);
 same-state and other transitions are rejected. The alerts file is
