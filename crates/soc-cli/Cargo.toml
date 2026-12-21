@@ -1,0 +1,15 @@
+[package]
+name = "soc-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "socctl"
+path = "src/main.rs"
+
+[dependencies]
+soc-common = { path = "../soc-common" }
+serde_json.workspace = true
+clap.workspace = true
+

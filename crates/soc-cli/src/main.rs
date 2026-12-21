@@ -1,0 +1,287 @@
+//! socctl: operator CLI over the collector's local state (config, buffer,
+//! checkpoint, pidfile). Every command reads real files produced by
+//! soc-collector; there is no other data source behind this CLI yet.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+use clap::{Parser, Subcommand};
+use soc_common::Config;
+
+#[derive(Parser)]
+#[command(name = "socctl", about = "SOC platform operator CLI")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Check collector prerequisites and local state.
+    Health {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    Collector {
+        #[command(subcommand)]
+        cmd: CollectorCmd,
+    },
+    Events {
+        #[command(subcommand)]
+        cmd: EventsCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum CollectorCmd {
+    /// Is a collector process running (pidfile + /proc), and how fresh is it?
+    Status {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Configured telemetry sources.
+    Sources {
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum EventsCmd {
+    /// Search the durable event buffer. Prints matching ECS events as NDJSON.
+    Search {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(
+            long,
+            default_value = "20",
+            help = "Max events to print (the most recent matches)"
+        )]
+        limit: usize,
+        #[arg(long, help = "event.outcome filter, e.g. failure")]
+        outcome: Option<String>,
+        #[arg(long, help = "event.action filter, e.g. authentication_failure")]
+        action: Option<String>,
+        #[arg(long, help = "user.name filter")]
+        user: Option<String>,
+        #[arg(long, help = "Substring match over the whole event JSON")]
+        query: Option<String>,
+    },
+}
+
+fn load(path: Option<PathBuf>) -> Result<(Config, bool), Box<dyn std::error::Error>> {
+    // Default to config/collector.toml when run from the repo root and the
+    // file exists; otherwise built-in defaults.
+    let effective = match path {
+        Some(p) => Some(p),
+        None if Path::new("config/collector.toml").exists() => {
+            Some(PathBuf::from("config/collector.toml"))
+        }
+        None => None,
+    };
+    let from_file = effective.is_some();
+    Ok((Config::load(effective.as_deref())?, from_file))
+}
+
+fn on_path(program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        let p = PathBuf::from(program);
+        return p.exists().then_some(p);
+    }
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var)
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+}
+
+fn pid_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+fn read_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn file_age_secs(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .ok()
+        .map(|d| d.as_secs())
+}
+
+fn health(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let (cfg, from_file) = load(config)?;
+    let mut critical_fail = false;
+
+    match on_path(&cfg.journalctl_path) {
+        Some(p) => println!("[OK]   journalctl: {}", p.display()),
+        None => {
+            println!(
+                "[FAIL] journalctl {:?} not found on PATH",
+                cfg.journalctl_path
+            );
+            critical_fail = true;
+        }
+    }
+    if from_file {
+        println!("[OK]   config: loaded");
+    } else {
+        println!("[WARN] config: no file given/found, using built-in defaults");
+    }
+    match std::fs::metadata(&cfg.buffer_path) {
+        Ok(m) => println!(
+            "[OK]   buffer: {} ({} bytes)",
+            cfg.buffer_path.display(),
+            m.len()
+        ),
+        Err(_) => println!(
+            "[WARN] buffer: {} not created yet (collector has not run)",
+            cfg.buffer_path.display()
+        ),
+    }
+    match file_age_secs(&cfg.checkpoint_path) {
+        Some(age) => println!("[OK]   checkpoint: present, updated {age}s ago"),
+        None => println!(
+            "[WARN] checkpoint: {} absent (follow mode will start at journal tail)",
+            cfg.checkpoint_path.display()
+        ),
+    }
+    match read_pid(&cfg.pidfile_path) {
+        Some(pid) if pid_alive(pid) => println!("[OK]   collector process: pid {pid} alive"),
+        Some(pid) => {
+            println!("[WARN] collector process: pidfile pid {pid} not alive (stale pidfile)")
+        }
+        None => {
+            println!("[WARN] collector process: no pidfile (collector not running in follow mode)")
+        }
+    }
+    if critical_fail {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn collector_status(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let (cfg, _) = load(config)?;
+    match read_pid(&cfg.pidfile_path) {
+        Some(pid) if pid_alive(pid) => println!("running (pid {pid})"),
+        Some(pid) => println!("not running (stale pidfile pid {pid})"),
+        None => println!("not running (no pidfile)"),
+    }
+    match (
+        std::fs::read_to_string(&cfg.checkpoint_path),
+        file_age_secs(&cfg.checkpoint_path),
+    ) {
+        (Ok(c), Some(age)) => println!(
+            "checkpoint: {}… (updated {age}s ago)",
+            c.trim().chars().take(48).collect::<String>()
+        ),
+        _ => println!("checkpoint: none"),
+    }
+    match std::fs::metadata(&cfg.buffer_path) {
+        Ok(m) => println!("buffer: {} ({} bytes)", cfg.buffer_path.display(), m.len()),
+        Err(_) => println!("buffer: {} (not created yet)", cfg.buffer_path.display()),
+    }
+    Ok(())
+}
+
+fn collector_sources(config: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let (cfg, from_file) = load(config)?;
+    println!(
+        "journald-auth      journalctl={} dataset={} (config {})",
+        cfg.journalctl_path,
+        cfg.dataset,
+        if from_file { "file" } else { "defaults" }
+    );
+    println!("buffer (NDJSON)    {}", cfg.buffer_path.display());
+    println!("checkpoint         {}", cfg.checkpoint_path.display());
+    println!(
+        "note: auditd, Zeek and nftables adapters are not implemented yet (see docs/PHASE-ZERO.md)"
+    );
+    Ok(())
+}
+
+fn events_search(
+    config: Option<PathBuf>,
+    limit: usize,
+    outcome: Option<String>,
+    action: Option<String>,
+    user: Option<String>,
+    query: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (cfg, _) = load(config)?;
+    let file = std::fs::File::open(&cfg.buffer_path).map_err(|e| {
+        format!(
+            "cannot open buffer {}: {e} (has soc-collector run?)",
+            cfg.buffer_path.display()
+        )
+    })?;
+    use std::io::{BufRead, BufReader};
+    let mut recent: VecDeque<String> = VecDeque::new();
+    let mut scanned = 0u64;
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        scanned += 1;
+        if let Some(q) = &query {
+            if !line.contains(q.as_str()) {
+                continue;
+            }
+        }
+        if outcome.is_some() || action.is_some() || user.is_some() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if let Some(want) = outcome.as_deref() {
+                if v["event"]["outcome"].as_str() != Some(want) {
+                    continue;
+                }
+            }
+            if let Some(want) = action.as_deref() {
+                if v["event"]["action"].as_str() != Some(want) {
+                    continue;
+                }
+            }
+            if let Some(want) = user.as_deref() {
+                if v["user"]["name"].as_str() != Some(want) {
+                    continue;
+                }
+            }
+        }
+        recent.push_back(line);
+        while recent.len() > limit.max(1) {
+            recent.pop_front();
+        }
+    }
+    for line in &recent {
+        println!("{line}");
+    }
+    eprintln!(
+        "scanned {scanned} buffered event(s), {n} match(es) printed",
+        n = recent.len()
+    );
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Health { config } => health(config),
+        Cmd::Collector { cmd } => match cmd {
+            CollectorCmd::Status { config } => collector_status(config),
+            CollectorCmd::Sources { config } => collector_sources(config),
+        },
+        Cmd::Events { cmd } => match cmd {
+            EventsCmd::Search {
+                config,
+                limit,
+                outcome,
+                action,
+                user,
+                query,
+            } => events_search(config, limit, outcome, action, user, query),
+        },
+    }
+}

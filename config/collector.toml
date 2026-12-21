@@ -1,0 +1,10 @@
+# soc-collector configuration. Relative paths resolve against the working
+# directory — run the binaries from the repository root.
+journalctl_path = "journalctl"
+buffer_path = "data/buffer/auth-events.ndjson"
+checkpoint_path = "data/buffer/checkpoint.cursor"
+pidfile_path = "data/buffer/soc-collector.pid"
+dataset = "linux.auth.journald"
+max_line_bytes = 65536
+# sync_data + checkpoint update after this many events (1 = every event).
+sync_every_events = 1
